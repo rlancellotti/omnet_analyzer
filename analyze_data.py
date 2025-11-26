@@ -115,42 +115,89 @@ def do_histogram(conn, analysis):
     pathlib.Path(outfile).parent.mkdir(parents=True, exist_ok=True)
     scenarios = get_scenarios(conn, {'fixed': analysis['scenario']})
     for s in scenarios:
-        sid=scenarios[s]['sceanrio_ids'][0]
-        #print(sid)
-        bins = get_bins(conn, sid, analysis['histogram'])
-        #print(bins)
+        bins=[]
+        for sid in scenarios[s]['sceanrio_ids']:
+            bins.append(get_bins(conn, sid, analysis['histogram']))
+            #print(bins)
+        mergedbins=merge_histograms(bins)
         with open(outfile, "w") as f:
-            f.write('#value\tsamples\n')
-            for r in bins:
-                f.write('%f\t%f\n' %(r['value'], r['samples']))
+            f.write('#value\tsamples\tsigma\n')
+            for r in mergedbins:
+                f.write(f"{r['value']}\t{r['samples']}\t{r['sigma']}\n")
     return None
 
+def interpolate_point(p0, p1, x):
+    # p0, p1 are dict in format {'value': X, 'samples':Y}
+    return (p0['samples']*(p1['value']-x)+p1['samples']*(x-p0['value']))/(p1['value']-p0['value'])
 
-configname = args.config if args.config else "config.json"
-dbname = args.db if args.db else "test.db"
-config = load_config(configname)
-conn = sqlite3.connect(dbname)
-analyses = config["analyses"]
-if args.verbose:
-    print("Analyzing data from %s using config %s" %(dbname, configname))
-for a in analyses:
+def interpolate(bins, x):
+    #find two points as close as possible to x
+    for i in (range(1,len(bins))):
+        p0=bins[i-1]
+        p1=bins[i]
+        if p1['value']>x : 
+            return interpolate_point(p0, p1, x)
+    return interpolate_point(p0, p1, x)
+
+def normalize_bins(bins):
+    tot_samples=int(np.sum([bins[i]['samples'] for i in range(len(bins))]))
+    nsteps=len(bins)
+    step_width=bins[-1]['value']-bins[0]['value']/nsteps
+    rv=[{'value': bins[i]['value'], 'samples': bins[i]['samples']/tot_samples/step_width} for  i in range(len(bins))]
+    # check
+    # print ('normalization check', np.sum([rv[i]['samples'] for i in range(len(bins))])*step_width)
+    return rv
+
+def merge_histograms(histbins: list):
+    # interpolates multiple histograms. 
+    # Each bin has the structure {value: X, samples, Y}
+    # normalize each histogram so that it contains a pdf, now we can compare hostograms with different bin width and number fo samples
+    histbins=[normalize_bins(bins) for bins in histbins]
+    nsteps=round(np.average([len(bins) for bins in histbins]))
+    #print("#bins: ", [len(bins) for bins in histbins], f'interpolation uses {nsteps} bins')
+    minvalue=np.average([bins[0]['value'] for bins in histbins])
+    #print("#min: ", [bins[0]['value'] for bins in histbins], f'interpolation uses {minvalue}')
+    maxvalue=np.average([bins[-1]['value'] for bins in histbins])
+    #print("#max: ", [bins[-1]['value'] for bins in histbins], f'interpolation uses {maxvalue}')
+    step_width=(maxvalue-minvalue)/nsteps
+    rv=[]
+    for i in range(nsteps):
+        x=i*step_width+minvalue
+        newsamples=[interpolate(bins, x) for bins in histbins]
+        rv.append({'value': x,
+           'samples': float(np.average(newsamples)),
+           'sigma': float(np.std(newsamples))})
+        #rv.append({'value': histbins[0][i]['value'], 
+        #           'samples': histbins[0][i]['samples'], 
+        #           'sigma': 0})
+    return rv
+
+if __name__ == '__main__':
+    configname = args.config if args.config else "config.json"
+    dbname = args.db if args.db else "test.db"
+    config = load_config(configname)
+    conn = sqlite3.connect(dbname)
+    analyses = config["analyses"]
     if args.verbose:
-        print(a)
-    if analyses[a].get('metrics'):
-        do_analysis(conn, analyses[a])
-    if analyses[a].get('histogram'):
-        do_histogram(conn, analyses[a])    
+        print("Analyzing data from %s using config %s" %(dbname, configname))
+    for a in analyses:
+        if args.verbose:
+            print(a)
+        if analyses[a].get('metrics'):
+            do_analysis(conn, analyses[a])
+        if analyses[a].get('histogram'):
+            do_histogram(conn, analyses[a])    
 
-#"analyses": {
-#        "test1": {
-#            "outfile": "test1.data",
-#            "scenarios": {
-#                "fixed": {"NA": "5", "NB": "45", "muA": "1.0", "muB": "1.0", "thetaA": "1"},
-#                "range": ["thetaB"]
-#            },
-#            "metrics": [
-#                {"metric": "DropJ", "aggr": "avg"},
-#                {"metric": "TotJ", "aggr": "avg"}
-#            ]
-#        }
-#    }
+    #"analyses": {
+    #        "test1": {
+    #            "outfile": "test1.data",
+    #            "scenarios": {
+    #                "fixed": {"NA": "5", "NB": "45", "muA": "1.0", "muB": "1.0", "thetaA": "1"},
+    #                "range": ["thetaB"]
+    #            },
+    #            "metrics": [
+    #                {"metric": "DropJ", "aggr": "avg"},
+    #                {"metric": "TotJ", "aggr": "avg"}
+    #            ]
+    #        }
+    #    }

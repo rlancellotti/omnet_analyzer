@@ -130,11 +130,11 @@ def to_regexp(pattern):
             # use non-greedy version '*?' instead of '*'
             rv.append('.*?')
         else:
-            p = p.replace('[', '\[')
-            p = p.replace(']', '\]')
+            p = p.replace('[', '\\[')
+            p = p.replace(']', '\\]')
             p = p.replace('*', '[0-9]+?')
             rv.append(p)
-    return ('^%s$' % '\.'.join(rv))
+    return ('^%s$' % '\\.'.join(rv))
 
 
 def match_field(field, pattern):
