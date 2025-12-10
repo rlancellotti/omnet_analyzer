@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 import argparse
 parser = argparse.ArgumentParser()
 parser.add_argument('datafiles', metavar='F', nargs='+', help='list of .data files')

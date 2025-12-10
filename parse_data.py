@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 # parse_data V4.0
 import sys
 import argparse
@@ -217,10 +217,12 @@ def get_scenario(scadata, schema):
         try:
             s[p] = extract_field(records, 'value')[0]
         except KeyError:
-            print('Key not found while looking for: ' + schema[p]["pattern"])
+            print(f'Key not found while looking for: {schema[p]["pattern"]}')
             #print(records)
             #print(extract_field(records, 'value'))
             #exit()
+        except IndexError:
+            print (f'Index out of bound while looking for: {schema[p]["pattern"]}, found: {extract_field(records, "value")}')
     return s
 
 

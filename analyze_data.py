@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 # analyze_data V2.0
 import argparse
 import pathlib
