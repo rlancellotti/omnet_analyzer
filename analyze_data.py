@@ -142,10 +142,14 @@ def interpolate(bins, x):
 def normalize_bins(bins):
     tot_samples=int(np.sum([bins[i]['samples'] for i in range(len(bins))]))
     nsteps=len(bins)
-    step_width=bins[-1]['value']-bins[0]['value']/nsteps
+    # bins hold the lower edge of each bin; the last entry is the overflow bin, whose
+    # value is the upper edge of the histogram range: nsteps entries -> nsteps-1 intervals.
+    # (the previous expression lacked parentheses: last-first/nsteps ~= last, so the pdf
+    # was scaled by ~1/nsteps instead of integrating to 1)
+    step_width=(bins[-1]['value']-bins[0]['value'])/max(nsteps-1, 1)
     rv=[{'value': bins[i]['value'], 'samples': bins[i]['samples']/tot_samples/step_width} for  i in range(len(bins))]
     # check
-    # print ('normalization check', np.sum([rv[i]['samples'] for i in range(len(bins))])*step_width)
+    # print('normalization check (should be 1):', np.sum([r['samples'] for r in rv])*step_width)
     return rv
 
 def merge_histograms(histbins: list):

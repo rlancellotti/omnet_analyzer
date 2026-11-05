@@ -9,7 +9,7 @@ import sqlite3
 import shlex
 import re
 import gzip
-from multiprocessing import Pool
+import multiprocessing
 
 
 
@@ -378,41 +378,43 @@ def list_sca(scaname, config):
     return (scaname, len(config))
 
 
-configname = args.config if args.config else "config.json"
-dbname = args.db if args.db else "test.db"
-config = load_config(configname)
-jobs = int(args.jobs) if args.jobs else 1
+if __name__ == '__main__':
+    configname = args.config if args.config else "config.json"
+    dbname = args.db if args.db else "test.db"
+    config = load_config(configname)
+    jobs = int(args.jobs) if args.jobs else 1
 
-scanames = args.scanames
+    scanames = args.scanames
 
-call_params = []
-print("# processing results")
-for f in scanames:
-    call_params.append((f, config))
-with Pool(jobs) as p:
-    #results = p.starmap(list_sca, call_params)
-    results = p.starmap(process_sca, call_params)
-#print(results)
-#exit()
-schema = config["scenario_schema"]
-if args.reset:
-    if os.path.exists(dbname):
-        os.remove(dbname)
-    print("# saving results on %s (resetting db)" % dbname)
-else:
-    print("# saving results on %s" % dbname)
-conn = sqlite3.connect(dbname)
-init_db(conn, schema)
-for res in results:
-    scenario_id = save_scenario(conn, res["scenario"])
-    metrics = res["metrics"]
-    #print(metrics)
-    histograms = res["histograms"]
-    for m in metrics:
-        #print(m["metric"])
-        #print(m["values"])
-        #print(scenario_id)
-        save_metric(conn, m['values'], m['metric'], scenario_id)
-    for h in histograms:
-        save_histogram(conn, h['bins'], h['histogram'], scenario_id)
+    multiprocessing.set_start_method('spawn', force=True)
 
+    call_params = []
+    print("# processing results")
+    for f in scanames:
+        call_params.append((f, config))
+    with multiprocessing.Pool(jobs) as p:
+        #results = p.starmap(list_sca, call_params)
+        results = p.starmap(process_sca, call_params)
+    #print(results)
+    #exit()
+    schema = config["scenario_schema"]
+    if args.reset:
+        if os.path.exists(dbname):
+            os.remove(dbname)
+        print("# saving results on %s (resetting db)" % dbname)
+    else:
+        print("# saving results on %s" % dbname)
+    conn = sqlite3.connect(dbname)
+    init_db(conn, schema)
+    for res in results:
+        scenario_id = save_scenario(conn, res["scenario"])
+        metrics = res["metrics"]
+        #print(metrics)
+        histograms = res["histograms"]
+        for m in metrics:
+            #print(m["metric"])
+            #print(m["values"])
+            #print(scenario_id)
+            save_metric(conn, m['values'], m['metric'], scenario_id)
+        for h in histograms:
+            save_histogram(conn, h['bins'], h['histogram'], scenario_id)
