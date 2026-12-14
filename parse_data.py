@@ -226,9 +226,52 @@ def get_scenario(scadata, schema):
     return s
 
 
+# pseudo-field of a statistic: pNN = NN-th percentile, e.g. p90, p99, p99.9
+PERCENTILE_FIELD = re.compile(r'^p(\d+(?:\.\d+)?)$')
+
+
+def bins_quantile(bins, q):
+    """q-quantile (0 < q < 1) of the samples of a histogram statistic.
+
+    bins: 'bin' records of the statistic as written in the .sca file, i.e.
+      bin -inf <underflow>, then bin <lower edge> <count> for each cell, and a
+      last bin <upper edge> <overflow>. Cell j covers [edge_j, edge_j+1).
+    The empirical CDF is interpolated linearly inside the cell that contains q.
+    For a 'psquare' statistic (cPSquare, P^2 algorithm) the cells are
+    equiprobable and their edges are the quantile markers, so with the default
+    10 cells p10, p20, ..., p90 return the P^2 estimates themselves.
+    For a regular 'histogram' the result has an error up to one cell width.
+    """
+    edges = [float(b['value']) for b in bins]
+    counts = [float(b['samples']) for b in bins]
+    total = sum(counts)
+    if total <= 0:
+        return float('nan')
+    target = q * total
+    cum = 0.0
+    for j, c in enumerate(counts):
+        if c > 0 and cum + c >= target:
+            lo, hi = edges[j], (edges[j + 1] if j + 1 < len(edges) else float('inf'))
+            if lo == float('-inf'):
+                return hi       # quantile falls in the underflow cell
+            if hi == float('inf'):
+                return lo       # quantile falls in the overflow cell
+            return lo + (hi - lo) * (target - cum) / c
+        cum += c
+    return edges[-1]
+
+
+def get_percentile(scadata, statname, objname, q):
+    stats = search(scadata, {'type': 'statistic', 'object': objname, 'name': statname})
+    return [bins_quantile(s.get('bin', []), q) for s in stats if s.get('bin')]
+
+
 def get_scalar(scadata, scalarname, objname):
     if '/' in scalarname:
         [statname, fieldname] = scalarname.split('/')
+        m = PERCENTILE_FIELD.match(fieldname)
+        if m:
+            return get_percentile(scadata, statname, objname, float(m.group(1)) / 100.0)
         rv = extract_field(search(scadata, {'type': 'statistic', 'object': objname, 'name': statname}, {'type': 'field', 'name': fieldname}), 'value')
     else:
         rv = extract_field(search(scadata, {'type': 'scalar', 'object': objname, 'name': scalarname}), 'value')

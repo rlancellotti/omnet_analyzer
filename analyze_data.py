@@ -1,18 +1,121 @@
 #!/usr/bin/env python3
-# analyze_data V2.0
+# analyze_data V2.1
 import argparse
+import math
 import pathlib
 import json
 import sqlite3
+import sys
 import numpy as np
 
 parser = argparse.ArgumentParser()
 parser.add_argument('-c', '--config', help='.json file, Default config.json')
 parser.add_argument('-d', '--db', help='database file, Default test.db')
 parser.add_argument('-v', '--verbose', action='store_true', help='verbose operation')
+parser.add_argument('-C', '--confidence', type=float, default=95.0,
+                    help='confidence level (in %%) of the Student-t confidence interval reported for each metric, '
+                         'computed over the runs (repetitions) of a scenario. Default 95')
+parser.add_argument('--stddev', action='store_true',
+                    help='legacy output: report the standard deviation over the runs (sigma(...) columns) '
+                         'instead of the confidence interval half-width')
 
 #parser.add_argument('-n', '--no-header', dest='noheader', const=True, default=False, action='store_const', help='do not print header')
 args = parser.parse_args()
+if not 0.0 < args.confidence < 100.0:
+    parser.error('--confidence must be strictly between 0 and 100')
+
+
+def _betacf(a, b, x, maxit=300, eps=3e-16):
+    # continued fraction for the regularized incomplete beta function (Numerical Recipes, betacf)
+    fpmin = 1e-300
+    qab, qap, qam = a + b, a + 1.0, a - 1.0
+    c, d = 1.0, 1.0 - qab * x / qap
+    d = 1.0 / (d if abs(d) > fpmin else fpmin)
+    h = d
+    for m in range(1, maxit + 1):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        d = 1.0 / (d if abs(d) > fpmin else fpmin)
+        c = 1.0 + aa / c
+        c = c if abs(c) > fpmin else fpmin
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        d = 1.0 / (d if abs(d) > fpmin else fpmin)
+        c = 1.0 + aa / c
+        c = c if abs(c) > fpmin else fpmin
+        de = d * c
+        h *= de
+        if abs(de - 1.0) < eps:
+            break
+    return h
+
+
+def _betai(a, b, x):
+    # regularized incomplete beta function I_x(a, b)
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    lbt = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1.0 - x)
+    if x < (a + 1.0) / (a + b + 2.0):
+        return math.exp(lbt) * _betacf(a, b, x) / a
+    return 1.0 - math.exp(lbt) * _betacf(b, a, 1.0 - x) / b
+
+
+def _t_cdf(t, df):
+    p = 0.5 * _betai(df / 2.0, 0.5, df / (df + t * t))
+    return 1.0 - p if t >= 0 else p
+
+
+def t_quantile(p, df):
+    # quantile of the Student t distribution with df degrees of freedom (p > 0.5)
+    try:
+        from scipy.stats import t as student_t
+        return float(student_t.ppf(p, df))
+    except ImportError:
+        lo, hi = 0.0, 1.0
+        while _t_cdf(hi, df) < p:
+            hi *= 2.0
+        for _ in range(200):
+            mid = 0.5 * (lo + hi)
+            if _t_cdf(mid, df) < p:
+                lo = mid
+            else:
+                hi = mid
+        return 0.5 * (lo + hi)
+
+
+def ci_halfwidth(samples, confidence):
+    # half-width of the confidence interval for the mean of IID samples:
+    #   t_{n-1, 1-alpha/2} * S(n) / sqrt(n),  S(n) = sample std. dev. (n-1 denominator)
+    n = len(samples)
+    if n < 2:
+        return float('nan')
+    alpha = 1.0 - confidence / 100.0
+    return t_quantile(1.0 - alpha / 2.0, n - 1) * float(np.std(samples, ddof=1)) / math.sqrt(n)
+
+
+_warned_single_run = False
+
+
+def spread(samples):
+    # dispersion column: CI half-width (default) or legacy population std. dev.
+    global _warned_single_run
+    if args.stddev:
+        return float(np.std(samples))
+    if len(samples) < 2 and not _warned_single_run:
+        print('warning: scenario with fewer than 2 runs, confidence interval reported as nan '
+              '(use repeat = N in the .ini file)', file=sys.stderr)
+        _warned_single_run = True
+    return ci_halfwidth(samples, args.confidence)
+
+
+def spread_label(name):
+    if args.stddev:
+        return 'sigma(%s)' % name
+    return 'CI(%g%%,%s)' % (args.confidence, name)
 
 def load_config(configname):
     with open(configname) as f:
@@ -69,9 +172,8 @@ def get_values(conn, scenario_ids, metrics):
             except :
                 print('exception when parsing result of this query: '+ query)
         mean=np.mean(samples)
-        sigma=np.std(samples)
         rv.append(mean)
-        rv.append(sigma)
+        rv.append(spread(samples))
     return rv
 
 def do_analysis(conn, analysis):
@@ -86,9 +188,10 @@ def do_analysis(conn, analysis):
     header = header if header is not None else '#' 
     for m in analysis["metrics"]:
         if m["aggr"]!='none':
-            header = "%s\t%s(%s)\tsigma(%s(%s))" % (header, m["aggr"], m["metric"], m["aggr"], m["metric"]) 
+            name = "%s(%s)" % (m["aggr"], m["metric"])
         else:
-            header =  "%s\t%s\tsigma(%s)" % (header, m["metric"], m["metric"])
+            name = m["metric"]
+        header = "%s\t%s\t%s" % (header, name, spread_label(name))
     f.write("%s\n" % header)
     # print(header)
     for s in scenarios:
@@ -121,7 +224,7 @@ def do_histogram(conn, analysis):
             #print(bins)
         mergedbins=merge_histograms(bins)
         with open(outfile, "w") as f:
-            f.write('#value\tsamples\tsigma\n')
+            f.write('#value\tsamples\t%s\n' % spread_label('samples'))
             for r in mergedbins:
                 f.write(f"{r['value']}\t{r['samples']}\t{r['sigma']}\n")
     return None
@@ -170,7 +273,7 @@ def merge_histograms(histbins: list):
         newsamples=[interpolate(bins, x) for bins in histbins]
         rv.append({'value': x,
            'samples': float(np.average(newsamples)),
-           'sigma': float(np.std(newsamples))})
+           'sigma': spread(newsamples)})
         #rv.append({'value': histbins[0][i]['value'], 
         #           'samples': histbins[0][i]['samples'], 
         #           'sigma': 0})
